@@ -130,6 +130,7 @@ impl Engine {
         }
         self.apply_hand_card_runtime_to_unit(&hand_card, uid);
         let snap = Val::Board(ObjRef::of(self.find_board_entity(Some(uid))));
+        let queued_before = self.state.event_queue.len();
         let mut ev = GameEvent::new(EventType::CardPlayed, cp);
         ev.source_id = Some(uid);
         ev.metadata = dict! {
@@ -157,10 +158,22 @@ impl Engine {
             "mode_id" => Val::Str(mode_id.clone()),
         };
         self.emit(ev);
+        // Fanfare resolves before "when played / when a follower enters" triggers: hold this
+        // play's events back until the fanfare frame finishes. Listener sources were captured at
+        // emit time and are re-checked against the board at resolution, so a trigger whose source
+        // the fanfare removed does not fire.
+        let mut deferred: Vec<GameEvent> = if self.suspended_event_state.is_none() {
+            self.state.event_queue.split_off(queued_before.min(self.state.event_queue.len())).into_iter().collect()
+        } else {
+            vec![]
+        };
         self.resolve_event_queue();
         let mode_operations = mode_def.map_or_else(empty_ops, |m| m.operations.clone());
         let replace_base = mode_def.map_or(false, |m| m.replace_base_operations);
         if self.state.pending_choice.is_some() {
+            // Rare: something before this play left a choice open. Keep the old order.
+            self.state.event_queue.extend(deferred.drain(..));
+            self.resolve_event_queue();
             self.suspended_action = Some("play_follower");
             self.suspended_action_state = Some(dict! {
                 "unit_id" => uid,
@@ -191,6 +204,7 @@ impl Engine {
             suppress_fanfare,
             suppress_enhance,
             auto_evolve,
+            deferred,
         );
     }
 
@@ -235,6 +249,7 @@ impl Engine {
             b("suppress_fanfare"),
             b("suppress_enhance"),
             b("auto_evolve"),
+            vec![],
         );
     }
 
@@ -253,14 +268,15 @@ impl Engine {
         suppress_fanfare: bool,
         suppress_enhance: bool,
         auto_evolve: bool,
+        deferred: Vec<GameEvent>,
     ) {
         let e = match self.try_find_board_entity(unit_id) {
-            Some(e) => e,
-            None => return,
+            Some(e) if e.is_unit() => e,
+            _ => {
+                self.state.event_queue.extend(deferred);
+                return;
+            }
         };
-        if !e.is_unit() {
-            return;
-        }
         let def = e.definition();
         let fanfare: Ops = if suppress_fanfare { empty_ops() } else { self.fanfare_operations(unit_id) };
         let cp = self.current_player();
@@ -296,14 +312,12 @@ impl Engine {
             } else if !eff_mode.is_empty() {
                 label = "强化";
             }
-            self.start_effects(
-                def,
-                Some(unit_id),
-                Ops::from(parts),
-                cp,
-                label,
-                StartOpts { source_spellboost_count, source_cost: Some(source_cost), ..Default::default() },
-            );
+            let opts = StartOpts { source_spellboost_count, source_cost: Some(source_cost), ..Default::default() };
+            let ci = self.queue_effects(def, Some(unit_id), Ops::from(parts), cp, label, opts);
+            self.state.effect_stack[ci].deferred_events = deferred;
+            self.continue_effects();
+        } else {
+            self.state.event_queue.extend(deferred);
         }
     }
 

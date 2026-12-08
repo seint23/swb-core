@@ -1537,6 +1537,9 @@ pub struct EffectFrame {
     pub expiring_emblem_owner: Option<i64>,
     pub expiring_emblem_entity_id: Option<i64>,
     pub amulet_activation: bool,
+    /// Events held back until this frame finishes (a played follower's
+    /// CardPlayed / FollowerSummoned wait for its fanfare: fanfare resolves first).
+    pub deferred_events: Vec<GameEvent>,
 }
 
 impl EffectFrame {
@@ -1589,6 +1592,7 @@ impl EffectFrame {
             expiring_emblem_owner: None,
             expiring_emblem_entity_id: None,
             amulet_activation: false,
+            deferred_events: vec![],
         }
     }
     pub fn binding_snapshots(&self, key: &str) -> Option<&Vec<BoundTargetSnapshot>> {

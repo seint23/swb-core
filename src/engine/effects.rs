@@ -146,6 +146,8 @@ impl Engine {
             let fid = top.fid;
             if top.next_index as usize >= top.operations.len() {
                 let frame = self.pop_frame();
+                // Resolved by the next op-level / command-level resolve_event_queue.
+                self.state.event_queue.extend(frame.deferred_events.iter().cloned());
                 if frame.move_source_to_graveyard {
                     self.send_to_graveyard(
                         frame.controller,
