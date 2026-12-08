@@ -140,6 +140,23 @@ impl NetServer {
         Ok(NetServer { inner: Arc::new(Server::new(py, func, obs_buf, val_buf, logits_buf, min_rows, max_wait_us, obs_size)?) })
     }
 
+    /// Serve batched requests on this thread until `stop_serving()` is called
+    /// (from another thread). Use it when several Python threads run searches
+    /// (`Teacher.act` / `analyze`) at once, so their network calls share GPU
+    /// batches instead of being evaluated one by one.
+    fn serve_forever(&self, py: Python<'_>) {
+        self.inner.serve_until_stopped(py)
+    }
+
+    fn stop_serving(&self) {
+        self.inner.stop_serving()
+    }
+
+    #[getter]
+    fn serving(&self) -> bool {
+        self.inner.is_serving()
+    }
+
     /// GPU calls, rows, requests and the largest batch so far.
     fn stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let s = self.inner.stats();

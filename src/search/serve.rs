@@ -8,7 +8,10 @@
 //! once therefore share large GPU batches with no lock contention.
 //!
 //! Outside `serve` (e.g. `Teacher.act` from Python) a request is evaluated
-//! directly under the GIL.
+//! directly under the GIL, one request at a time. When several Python threads
+//! drive searches at once, a Python thread can instead call
+//! `NetServer.serve_forever()` (stopped by `stop_serving()`) so their requests
+//! are batched the same way.
 //!
 //! Python contract: `func(n)` reads `obs_buf[:n*OBS_SIZE]` (uint8) and writes
 //! `val_buf[:n]` (float32, decider-relative, non-terminal in [-0.5, 0.5]) and
@@ -104,17 +107,24 @@ impl Server {
     /// Values and logits (`n * ACTION_SIZE`) for `n` encoded observations.
     fn submit(&self, obs: Vec<u8>, n: usize) -> (Vec<f32>, Vec<f32>) {
         let req = Arc::new(Request { obs, n, out: Mutex::new(None), cv: Condvar::new() });
-        if !self.serving.load(Ordering::Acquire) {
-            let _g = self.direct.lock().unwrap_or_else(|e| e.into_inner());
-            Python::with_gil(|py| self.run(py, std::slice::from_ref(&req)));
-        } else {
-            {
-                let mut q = self.q.lock().unwrap_or_else(|e| e.into_inner());
+        // Decide under the queue lock, so a request is never queued after the
+        // serving thread has drained the queue and left.
+        let queued = {
+            let mut q = self.q.lock().unwrap_or_else(|e| e.into_inner());
+            if self.serving.load(Ordering::Acquire) && !q.done {
                 q.rows += n;
                 q.first_at.get_or_insert_with(Instant::now);
                 q.reqs.push(req.clone());
+                true
+            } else {
+                false
             }
+        };
+        if queued {
             self.cv.notify_one();
+        } else {
+            let _g = self.direct.lock().unwrap_or_else(|e| e.into_inner());
+            Python::with_gil(|py| self.run(py, std::slice::from_ref(&req)));
         }
         let mut out = req.out.lock().unwrap_or_else(|e| e.into_inner());
         while out.is_none() {
@@ -138,6 +148,7 @@ impl Server {
                 continue;
             }
             if q.done {
+                self.serving.store(false, Ordering::Release);
                 return None;
             }
             q = self.cv.wait(q).unwrap_or_else(|e| e.into_inner());
@@ -189,6 +200,30 @@ impl Server {
             *r.out.lock().unwrap_or_else(|e| e.into_inner()) = Some(out);
             r.cv.notify_one();
         }
+    }
+
+    /// Serves queued requests on this (Python) thread until `stop_serving`.
+    /// The GIL is released while waiting, so other Python threads keep running.
+    pub fn serve_until_stopped(&self, py: Python<'_>) {
+        {
+            let mut q = self.q.lock().unwrap_or_else(|e| e.into_inner());
+            q.done = false;
+            self.serving.store(true, Ordering::Release);
+        }
+        while let Some(batch) = py.allow_threads(|| self.next_batch()) {
+            self.run(py, &batch);
+        }
+        self.serving.store(false, Ordering::Release);
+    }
+
+    /// Ends `serve_until_stopped` once the pending requests are answered.
+    pub fn stop_serving(&self) {
+        self.q.lock().unwrap_or_else(|e| e.into_inner()).done = true;
+        self.cv.notify_all();
+    }
+
+    pub fn is_serving(&self) -> bool {
+        self.serving.load(Ordering::Acquire)
     }
 
     /// Runs `work` on a scoped thread while this (Python) thread serves its
