@@ -522,6 +522,8 @@ pub struct EventCardFilter {
     pub enhanced: Option<bool>,
     pub cost_changed: Option<bool>,
     pub leave_cause: Option<Str>,
+    #[serde(default)]
+    pub health_decreased: Option<bool>,
 }
 
 // ---------------------------------------------------------------- conditions / expressions

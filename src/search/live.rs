@@ -22,7 +22,7 @@ use crate::env::{Env, CHOICE_OFFSET};
 use crate::kw::{rt_names_sorted, Rt};
 use crate::state::*;
 
-use super::determinize::{hidden_hand_indices, revealed};
+use super::determinize::revealed;
 use super::plan::legal;
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
@@ -90,6 +90,15 @@ pub struct LiveHand {
     /// Fusion already used with this card this turn.
     #[serde(default)]
     pub fusion_used: bool,
+    /// Whether this hand card's identity is publicly known to both players.
+    #[serde(default)]
+    pub public_known: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+pub struct LiveKnownHand {
+    pub slot: usize,
+    pub card: i64,
 }
 
 fn twenty() -> i64 {
@@ -148,6 +157,10 @@ pub struct LiveSide {
     /// Optional per-card details, parallel to `hand` (viewer).
     #[serde(default)]
     pub hand_info: Vec<LiveHand>,
+    /// Cards in this side's hand whose identity is publicly known to both players,
+    /// along with their current hand slot index.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub known_hand: Vec<LiveKnownHand>,
     /// Opponent: number of unknown cards in hand.
     #[serde(default)]
     pub hand_hidden: usize,
@@ -289,10 +302,12 @@ fn apply_side(env: &mut Env, pi: i64, s: &LiveSide, viewer: bool, turn: i64) -> 
         // Known cards in the opponent's hand are public (tokens, returns).
         let origin = if viewer { CardOrigin::Deck } else { origin_for_added_card(c) };
         let mut h = Engine::make_hand_card(c, eid, origin, None, &[]);
+        h.public_known = !viewer;
         if let Some(info) = s.hand_info.get(i) {
             h.spellboost_count = info.spellboost;
             h.union_burst_gauge_bonus = info.ub_bonus;
             h.fusion_used_turn = info.fusion_used.then_some(turn);
+            h.public_known = info.public_known;
             if let Some(cost) = info.cost {
                 let delta = cost - h.current_cost();
                 if delta != 0 {
@@ -487,11 +502,15 @@ fn expand(m: &std::collections::HashMap<i64, u32>) -> Vec<i64> {
 }
 
 /// What `viewer` sees of `env` (the true engine state), as a `LiveSpec`.
+///
+/// Opponent hand visibility uses `HandCard.public_known` consistently for both
+/// `hand`/`hand_hidden` and `known_hand` (separate from `determinize`'s legacy
+/// `hidden_hand_indices`, so search behavior is unchanged).
 pub fn view(env: &Env, viewer: i64, seed: u64) -> LiveSpec {
     let side = |pi: i64| -> LiveSide {
         let p = env.core.p(pi);
         let me = pi == viewer;
-        let hidden = hidden_hand_indices(env, pi);
+        let hidden_count = p.hand.iter().filter(|c| !c.public_known).count();
         let mut deck: Vec<i64> = p.deck.iter().map(|d| d.card.card_id).collect();
         deck.sort();
         LiveSide {
@@ -515,16 +534,28 @@ pub fn view(env: &Env, viewer: i64, seed: u64) -> LiveSpec {
             hand: p
                 .hand
                 .iter()
-                .enumerate()
-                .filter(|(i, _)| me || !hidden.contains(i))
-                .map(|(_, c)| c.definition.card_id)
+                .filter(|c| me || c.public_known)
+                .map(|c| c.definition.card_id)
                 .collect(),
             hand_info: if me {
-                p.hand.iter().map(|c| LiveHand { cost: Some(c.current_cost()), spellboost: c.spellboost_count, ub_bonus: c.evolutions_while_in_hand + c.union_burst_gauge_bonus, fusion_used: c.fusion_used_turn == Some(env.core.state.turn) }).collect()
+                p.hand.iter().map(|c| LiveHand {
+                    cost: Some(c.current_cost()),
+                    spellboost: c.spellboost_count,
+                    ub_bonus: c.evolutions_while_in_hand + c.union_burst_gauge_bonus,
+                    fusion_used: c.fusion_used_turn == Some(env.core.state.turn),
+                    public_known: c.public_known,
+                }).collect()
             } else {
                 vec![]
             },
-            hand_hidden: if me { 0 } else { hidden.len() },
+            known_hand: p
+                .hand
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.public_known)
+                .map(|(slot, c)| LiveKnownHand { slot, card: c.definition.card_id })
+                .collect(),
+            hand_hidden: if me { 0 } else { hidden_count },
             deck: if me { deck } else { vec![] },
             deck_count: p.deck.len(),
             deck_list: if me { env.core.deck_lists[pi as usize].iter().map(|c| c.card_id).collect() } else { vec![] },
@@ -570,6 +601,8 @@ pub fn describe(env: &mut Env, action: usize) -> serde_json::Value {
                         target = json!({"zone": "board", "owner": if pi == req.player_index { "self" } else { "opponent" }, "slot": i, "card": p.board[i].definition().card_id});
                     } else if let Some(i) = p.hand.iter().position(|h| h.entity_id == eid) {
                         target = json!({"zone": "hand", "owner": if pi == req.player_index { "self" } else { "opponent" }, "slot": i, "card": p.hand[i].definition.card_id});
+                    } else if let Some(i) = p.graveyard.iter().position(|g| g.entity_id == eid) {
+                        target = json!({"zone": "graveyard", "owner": if pi == req.player_index { "self" } else { "opponent" }, "slot": i, "card": p.graveyard[i].definition.card_id});
                     }
                 }
             } else if let Some(l) = o.leader_player_index {
@@ -627,7 +660,35 @@ pub fn describe(env: &mut Env, action: usize) -> serde_json::Value {
         a if (MODE_PLAY_OFFSET..SUPER_EVOLVE_OFFSET).contains(&a) => {
             let rel = a - MODE_PLAY_OFFSET;
             let (hi, k) = (rel / MAX_SPECIAL_MODES, rel % MAX_SPECIAL_MODES);
-            json!({"type": "play_special", "hand_slot": hi, "card": p.hand.get(hi).map(|h| h.definition.card_id), "special_index": k})
+            let card_id = p.hand.get(hi).map(|h| h.definition.card_id);
+            match env.special_command_at(hi, k) {
+                Some(Command::BeginFusion { .. }) => json!({
+                    "type": "begin_fusion",
+                    "hand_slot": hi,
+                    "card": card_id,
+                    "special_index": k,
+                    "mode": "fusion",
+                    "mode_type": "fusion",
+                }),
+                Some(Command::PlayCard { mode_id, .. }) => {
+                    let mode_def = card_id.and_then(|cid| {
+                        crate::engine::rb().modes_for(cid).iter().find(|m| m.mode_id == mode_id)
+                    });
+                    let mut obj = json!({
+                        "type": "play_special",
+                        "hand_slot": hi,
+                        "card": card_id,
+                        "special_index": k,
+                        "mode": &*mode_id,
+                    });
+                    if let Some(md) = mode_def {
+                        obj["mode_type"] = json!(&*md.mode_type);
+                        obj["mode_cost"] = json!(md.cost);
+                    }
+                    obj
+                }
+                _ => json!({"type": "play_special", "hand_slot": hi, "card": card_id, "special_index": k}),
+            }
         }
         a => json!({"type": "unknown", "action": a}),
     }

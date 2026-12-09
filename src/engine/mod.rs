@@ -25,6 +25,8 @@ pub mod exec8;
 pub mod exec9;
 pub mod exec10;
 
+use serde::Serialize;
+
 use crate::bundle::{bundle, Bundle, Card};
 use crate::mt::Mt19937;
 use crate::state::*;
@@ -132,6 +134,29 @@ pub struct SuperEvolutionAttackContext {
     pub bonus_resolved: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct RecordedEvent {
+    pub seq: u64,
+    pub turn: i64,
+    pub kind: &'static str,
+    pub seat: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<i64>,
+    pub card_public: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_seat: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_zone: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_card_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub amount: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause: Option<String>,
+}
+
 #[derive(Clone)]
 pub struct Engine {
     pub cfg: GameConfig,
@@ -151,7 +176,7 @@ pub struct Engine {
     pub next_choice_request_id: i64,
     pub suspended_action: Option<&'static str>,
     pub suspended_action_state: Option<Dict>,
-    pub suspended_event_state: Option<Dict>,
+    pub suspended_event_stack: Vec<Dict>,
     pub active_super_evolution_attack: Option<SuperEvolutionAttackContext>,
     pub spellboost_pending: Option<i64>,
     pub pending_spellboost_player: i64,
@@ -180,6 +205,11 @@ pub struct Engine {
     pub public_log: Hist<PubCard>,
     /// `_turn_end_invocation_turn` (pack 9/10 turn-end Invocation guard).
     pub turn_end_invocation_turn: Option<i64>,
+    /// Opt-in structured event recording for protocol / replay consumers.
+    /// Off by default so RL training pays zero allocation overhead.
+    pub record_events: bool,
+    pub next_event_seq: u64,
+    pub recorded_events: Vec<RecordedEvent>,
 }
 
 #[inline]
@@ -207,7 +237,7 @@ impl Engine {
             next_choice_request_id: 1,
             suspended_action: None,
             suspended_action_state: None,
-            suspended_event_state: None,
+            suspended_event_stack: vec![],
             active_super_evolution_attack: None,
             spellboost_pending: None,
             pending_spellboost_player: 0,
@@ -227,6 +257,9 @@ impl Engine {
             detached: vec![],
             public_log: Default::default(),
             turn_end_invocation_turn: None,
+            record_events: false,
+            next_event_seq: 0,
+            recorded_events: vec![],
         }
     }
 

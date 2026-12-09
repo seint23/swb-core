@@ -34,6 +34,10 @@ pub struct EvalContext<'a> {
     pub follower_entries: &'a [FollowerEntryRecord],
     /// `combo_override`: combo snapshot carried by `turn_ended` listeners.
     pub combo_override: Option<i64>,
+    /// From `EffectFrame::rally_override`: pre-play Rally snapshot used by a
+    /// played follower's fanfare (excludes both the follower and copies summoned
+    /// during the same fanfare).
+    pub rally_override: Option<i64>,
 }
 
 impl<'a> EvalContext<'a> {
@@ -62,6 +66,7 @@ impl<'a> EvalContext<'a> {
             destroyed_followers: &[],
             follower_entries: &[],
             combo_override: None,
+            rally_override: None,
         }
     }
     pub fn player(&self) -> &'a PlayerState {
@@ -69,6 +74,10 @@ impl<'a> EvalContext<'a> {
     }
     pub fn opponent(&self) -> &'a PlayerState {
         &self.players[(1 - self.controller) as usize]
+    }
+    /// Controller's Rally (协作) count as seen by this context.
+    pub fn controller_cooperation(&self) -> i64 {
+        self.rally_override.unwrap_or_else(|| self.player().cooperation)
     }
     pub fn find_board_entity(&self, entity_id: Option<i64>) -> Option<&'a BoardCard> {
         let id = entity_id?;
@@ -245,6 +254,9 @@ pub fn board_filter_matches_entity(f: &BoardFilter, e: &BoardCard) -> bool {
 pub struct EventSourceView<'a> {
     pub current_cost: Option<i64>,
     pub has_keyword: Option<&'a dyn Fn(&str) -> bool>,
+    /// Card type of the event source when it differs from the printed one
+    /// (a crystallized follower is an amulet on the board).
+    pub card_type: Option<&'a str>,
 }
 
 pub fn event_filter_matches(
@@ -260,7 +272,7 @@ pub fn event_filter_matches(
         Some(d) => d,
     };
     let current_cost = source.current_cost.unwrap_or(def.cost);
-    if !(f.card_type.as_ref().map_or(true, |t| **t == *def.card_type)
+    if !(f.card_type.as_ref().map_or(true, |t| **t == *source.card_type.unwrap_or(&def.card_type))
         && f.class_id.map_or(true, |c| c == def.class_id)
         && f.class_name.as_ref().map_or(true, |c| **c == *def.class_name)
         && f.tribe_id.map_or(true, |t| t == def.tribe_id)
@@ -413,7 +425,7 @@ pub fn evaluate_condition(cond: &Condition, ctx: Option<&EvalContext>) -> bool {
             }
             match target {
                 None => false,
-                Some(tg) => Some(&tg.definition().card_type) == cond.card_type.as_ref(),
+                Some(tg) => cond.card_type.as_deref() == Some(tg.effective_card_type()),
             }
         }
         C::ControllerHealthAtMost => player.health <= cond.value,
@@ -472,7 +484,7 @@ pub fn evaluate_condition(cond: &Condition, ctx: Option<&EvalContext>) -> bool {
         }
         C::ControllerShadowsAtLeast => player.shadows >= cond.value,
         C::OpponentShadowsAtLeast => opponent.shadows >= cond.value,
-        C::ControllerCooperationAtLeast => player.cooperation >= cond.value,
+        C::ControllerCooperationAtLeast => ctx.controller_cooperation() >= cond.value,
         C::OpponentCooperationAtLeast => opponent.cooperation >= cond.value,
         C::ControllerOverflow => player.max_mana >= OVERFLOW_MAX_MANA_THRESHOLD,
         C::OpponentOverflow => opponent.max_mana >= OVERFLOW_MAX_MANA_THRESHOLD,
@@ -527,7 +539,7 @@ pub fn evaluate_condition(cond: &Condition, ctx: Option<&EvalContext>) -> bool {
             None => ctx.source_snapshot.map_or(false, |s| s.super_evolved),
         },
         C::SourceCardTypeIs => match source {
-            Some(s) => Some(&s.definition().card_type) == cond.card_type.as_ref(),
+            Some(s) => cond.card_type.as_deref() == Some(s.effective_card_type()),
             None => ctx.source_snapshot.map_or(false, |s| Some(&s.card_type) == cond.card_type.as_ref()),
         },
         C::SourceHealthAtMost | C::SourceHealthAtLeast => {
@@ -673,7 +685,7 @@ pub fn evaluate_expression(expr: Option<&ValueExpression>, ctx: Option<&EvalCont
         E::TargetHealth => target.map_or(0, |u| u.health),
         E::ControllerShadows => player.shadows,
         E::OpponentShadows => opponent.shadows,
-        E::ControllerCooperation => player.cooperation,
+        E::ControllerCooperation => ctx.controller_cooperation(),
         E::OpponentCooperation => opponent.cooperation,
         E::ControllerOverflow => (player.max_mana >= OVERFLOW_MAX_MANA_THRESHOLD) as i64,
         E::OpponentOverflow => (opponent.max_mana >= OVERFLOW_MAX_MANA_THRESHOLD) as i64,

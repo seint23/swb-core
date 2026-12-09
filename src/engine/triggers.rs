@@ -200,7 +200,7 @@ impl Engine {
     }
 
     fn listener_source_records(&self, ev: &GameEvent) -> Vec<Dict> {
-        if matches!(&ev.listener_sources, Some(v) if v.is_empty()) {
+        if matches!(&ev.listener_sources, Some(v) if v.is_empty()) || !rb().has_listener_event(ev.etype) {
             return vec![];
         }
         let active = if matches!(ev.etype, EventType::TurnStarted | EventType::TurnEnded) {
@@ -232,7 +232,7 @@ impl Engine {
                 }
             }
             for (zo, so, sub, eid, card) in zs {
-                if !card.has_listeners {
+                if !card.listens_to(ev.etype) {
                     continue;
                 }
                 let zone = match zo {
@@ -426,13 +426,19 @@ impl Engine {
                 return false;
             }
         }
+        if let Some(want) = f.health_decreased {
+            let decreased = md.get("health_delta").and_then(|v| v.as_int()).unwrap_or(0) < 0;
+            if decreased != want {
+                return false;
+            }
+        }
         if event_type == "card_fused" {
             return match md.get("material_definitions") {
                 Some(Val::List(defs)) => defs.iter().any(|d| match d {
                     Val::Card(c) => event_filter_matches(
                         f,
                         Some(c),
-                        &EventSourceView { current_cost: None, has_keyword: None },
+                        &EventSourceView { current_cost: None, has_keyword: None, card_type: None },
                         None,
                         false,
                         false,
@@ -460,11 +466,12 @@ impl Engine {
             _ => None,
         };
         let cost_changed = md.get("cost_changed").map_or(false, |v| v.truthy());
+        let md_card_type = if f.card_type.is_some() { md.get("card_type").and_then(|v| v.as_str()) } else { None };
         match source {
             Val::Card(c) => event_filter_matches(
                 f,
                 Some(c),
-                &EventSourceView { current_cost: None, has_keyword: None },
+                &EventSourceView { current_cost: None, has_keyword: None, card_type: md_card_type },
                 kws.as_deref(),
                 enhanced,
                 cost_changed,
@@ -477,7 +484,7 @@ impl Engine {
                         event_filter_matches(
                             f,
                             Some(u.definition),
-                            &EventSourceView { current_cost: None, has_keyword: Some(&hk) },
+                            &EventSourceView { current_cost: None, has_keyword: Some(&hk), card_type: None },
                             kws.as_deref(),
                             enhanced,
                             cost_changed,
@@ -486,7 +493,7 @@ impl Engine {
                     BoardCard::Amulet(a) => event_filter_matches(
                         f,
                         Some(a.definition),
-                        &EventSourceView { current_cost: None, has_keyword: None },
+                        &EventSourceView { current_cost: None, has_keyword: None, card_type: Some("护符") },
                         kws.as_deref(),
                         enhanced,
                         cost_changed,
@@ -498,7 +505,7 @@ impl Engine {
                 event_filter_matches(
                     f,
                     Some(h.definition),
-                    &EventSourceView { current_cost: Some(h.current_cost()), has_keyword: Some(&hk) },
+                    &EventSourceView { current_cost: Some(h.current_cost()), has_keyword: Some(&hk), card_type: None },
                     kws.as_deref(),
                     enhanced,
                     cost_changed,
@@ -507,7 +514,7 @@ impl Engine {
             other => event_filter_matches(
                 f,
                 other.card_definition(),
-                &EventSourceView { current_cost: None, has_keyword: None },
+                &EventSourceView { current_cost: None, has_keyword: None, card_type: md_card_type },
                 kws.as_deref(),
                 enhanced,
                 cost_changed,

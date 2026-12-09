@@ -5,7 +5,7 @@ use super::exec::expires_for_player;
 use super::*;
 use crate::dict;
 use crate::val::Val;
-use crate::{illegal, internal};
+use crate::illegal;
 
 enum Grantable {
     Hand(i64, usize),
@@ -115,8 +115,6 @@ impl Engine {
                 u.effect_destroy_immunity = true;
                 let cid = u.definition.card_id;
                 self.ability_granted(fid, id, cid, "cannot_be_destroyed_by_effects", "board");
-                // Upstream then logs `target.name`, which `Unit` lacks.
-                internal!("AttributeError: 'Unit' object has no attribute 'name'");
             }
         }
     }

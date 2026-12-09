@@ -105,9 +105,6 @@ impl Engine {
             BoardCard::Unit(u) => u,
             _ => unreachable!(),
         };
-        let can_attack = t.can_attack;
-        let used = (t.attacks_per_turn() - t.attacks_remaining).max(0);
-        let summoned = t.summoned_this_turn;
         let prev = t.source_origin.unwrap_or(t.origin);
         let fresh = Unit::summon(replacement, tid, CardOrigin::Transformed, Some(prev)); // fields only; the target object keeps its identity
         t.definition = fresh.definition;
@@ -118,15 +115,18 @@ impl Engine {
         t.max_health = fresh.max_health;
         t.origin = fresh.origin;
         t.source_origin = fresh.source_origin;
-        t.attacks_remaining = (1 - used).max(0);
-        t.can_attack = can_attack && t.attacks_remaining > 0;
+        // The transformed follower is a different follower that has just entered play
+        // (client BTT_10531065-66, BattlePuzzleHint_0138): attacks used and summoning
+        // sickness reset; Storm/Rush of the new form is applied by synchronize_keyword_state.
+        t.attacks_remaining = fresh.attacks_remaining;
+        t.can_attack = fresh.can_attack;
         t.evolved = false;
         t.super_evolved = false;
         t.super_evolved_turn = None;
-        t.rush_only = false;
+        t.rush_only = fresh.rush_only;
         t.barrier_charges = fresh.barrier_charges;
         t.ambush_active = fresh.ambush_active;
-        t.summoned_this_turn = summoned;
+        t.summoned_this_turn = fresh.summoned_this_turn;
         t.permanent_keywords = 0;
         t.temporary_keywords.clear();
         t.removed_keywords = 0;

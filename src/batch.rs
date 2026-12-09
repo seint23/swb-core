@@ -63,14 +63,80 @@ pub struct Bufs {
     pub anti_loop: bool,
 }
 
+const FNV_PRIME: u64 = 0x100000001b3;
+const FNV_POW_WORDS: usize = 129;
+
+const fn fnv_word_powers() -> [u64; FNV_POW_WORDS] {
+    let p8 = FNV_PRIME.wrapping_pow(8);
+    let mut t = [1u64; FNV_POW_WORDS];
+    let mut i = 1;
+    while i < FNV_POW_WORDS {
+        t[i] = t[i - 1].wrapping_mul(p8);
+        i += 1;
+    }
+    t
+}
+/// `FNV_POW8[k] == FNV_PRIME^(8k) (mod 2^64)`.
+static FNV_POW8: [u64; FNV_POW_WORDS] = fnv_word_powers();
+
+/// FNV-1a. An all-zero 8-byte word only multiplies the state by `FNV_PRIME^8`,
+/// so runs of zero words (most of an observation) collapse into one multiply;
+/// the result is bit-identical to the byte-at-a-time loop.
 #[inline]
 fn fnv1a_64(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
-    for &b in bytes {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x100000001b3);
+    let mut gap: usize = 0;
+    let words = bytes.chunks_exact(8);
+    let tail = words.remainder();
+    for w in words {
+        if u64::from_ne_bytes(w.try_into().unwrap()) == 0 {
+            gap += 1;
+            continue;
+        }
+        while gap > 0 {
+            let s = gap.min(FNV_POW_WORDS - 1);
+            h = h.wrapping_mul(FNV_POW8[s]);
+            gap -= s;
+        }
+        for &b in w {
+            h = (h ^ b as u64).wrapping_mul(FNV_PRIME);
+        }
+    }
+    while gap > 0 {
+        let s = gap.min(FNV_POW_WORDS - 1);
+        h = h.wrapping_mul(FNV_POW8[s]);
+        gap -= s;
+    }
+    for &b in tail {
+        h = (h ^ b as u64).wrapping_mul(FNV_PRIME);
     }
     h
+}
+
+#[cfg(test)]
+mod fnv_tests {
+    #[test]
+    fn zero_runs_match_bytewise() {
+        fn slow(b: &[u8]) -> u64 {
+            let mut h: u64 = 0xcbf29ce484222325;
+            for &x in b {
+                h = (h ^ x as u64).wrapping_mul(0x100000001b3);
+            }
+            h
+        }
+        let mut v = vec![0u8; 3000];
+        let mut x: u64 = 7;
+        for n in [0usize, 1, 7, 8, 9, 15, 16, 896, 1024, 1025, 1100, 3000] {
+            for trial in 0..64u64 {
+                // mostly-zero buffers with a trial-dependent density of non-zero bytes
+                for b in v[..n].iter_mut() {
+                    x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    *b = if (x >> 60) < trial % 16 { (x >> 33) as u8 } else { 0 };
+                }
+                assert_eq!(super::fnv1a_64(&v[..n]), slow(&v[..n]), "n={n} trial={trial}");
+            }
+        }
+    }
 }
 
 #[inline]

@@ -39,6 +39,7 @@ impl Engine {
         let controller = f.controller;
         let source_entity_id = f.source_entity_id;
         let source_card_id = f.source_card_id;
+        let ambush_source = if f.emblem_batch_id.is_none() { source_entity_id } else { None };
         match effect.kind {
             K::SelectTargets => {}
             K::Draw => {
@@ -133,11 +134,13 @@ impl Engine {
                 let is_enemy = ti != controller;
                 let dt = if is_enemy { DamageType::Effect } else { DamageType::Ability };
                 self.apply_damage(None, None, effect.amount, dt, controller, Some(ti));
+                self.ability_damage_breaks_ambush(ambush_source, effect.amount);
             }
             K::DamageUnit => {
                 if is_leader_target_id(target_id) {
                     let ti = leader_index_from_target_id(target_id.unwrap());
                     self.apply_damage(None, None, effect.amount, DamageType::Effect, controller, Some(ti));
+                    self.ability_damage_breaks_ambush(ambush_source, effect.amount);
                     return;
                 }
                 let tid = target_id.unwrap_or_else(|| illegal!("Damage target must be a follower"));
@@ -145,6 +148,7 @@ impl Engine {
                     illegal!("Damage target must be a follower");
                 }
                 self.apply_damage(None, Some(tid), effect.amount, DamageType::Effect, controller, None);
+                self.ability_damage_breaks_ambush(ambush_source, effect.amount);
             }
             K::DistributeDamage => self.execute_distribute_damage(effect, fid),
             K::RestoreMana => {

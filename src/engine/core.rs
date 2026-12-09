@@ -49,7 +49,7 @@ impl Engine {
         self.deferred_death_batches.clear();
         self.suspended_action = None;
         self.suspended_action_state = None;
-        self.suspended_event_state = None;
+        self.suspended_event_stack.clear();
         self.active_super_evolution_attack = None;
         self.spellboost_pending = None;
         self.pending_spellboost_player = 0;
@@ -64,6 +64,8 @@ impl Engine {
         self.stabilizing = false;
         self.departed.clear();
         self.public_log = Default::default();
+        self.recorded_events.clear();
+        self.next_event_seq = 0;
         self.turn_end_invocation_turn = None;
         self.initialize_faiths();
         for pi in 0..2i64 {
@@ -683,9 +685,11 @@ impl Engine {
             if ops.iter().any(|op| op.requires_target && !self.has_candidates(op, sid)) {
                 return false;
             }
-            let all_req = ops.iter().all(|op| Self::operation_consumes_target(op));
-            if all_req && ops.iter().all(|op| !self.has_candidates(op, sid)) {
-                return false;
+            if effective_type == "法术" {
+                let all_req = ops.iter().all(|op| Self::operation_consumes_target(op));
+                if all_req && ops.iter().all(|op| !self.has_candidates(op, sid)) {
+                    return false;
+                }
             }
         }
         true
@@ -876,6 +880,7 @@ impl Engine {
         c.fusion_used_turn = None;
         c.evolutions_while_in_hand = 0;
         c.union_burst_gauge_bonus = 0;
+        c.public_known = false;
         let mut ev = GameEvent::new(EventType::HandCardTransformed, pi);
         ev.source_id = Some(c.entity_id);
         ev.metadata = dict! {
@@ -1028,6 +1033,9 @@ impl Engine {
             let fusion_count = fc.fused_material_ids.len() as i64;
             let transform_event = replacement
                 .map(|r| self.transform_hand_card(pi, fidx, r, result.as_ref().unwrap().preserve_fused_materials));
+            // The client shows the opponent which card fused (and an artifact fusion's result);
+            // the sacrificed materials stay hidden.
+            self.pm(pi).hand[fidx].public_known = true;
             self.state.pending_choice = None;
             self.state.phase = Phase::Main;
             let result_card_id = self.p(pi).hand[fidx].card_id();

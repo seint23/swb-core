@@ -99,8 +99,10 @@ impl Engine {
     }
 
     pub fn effect_destroy_immunity_active(&self, t: &Unit) -> bool {
-        !t.printed_abilities_removed
-            && (t.effect_destroy_immunity || rb().cannot_be_destroyed_by_effects(t.definition.card_id))
+        // remove_all_abilities() clears the granted flag, so a set flag means it was granted after any
+        // silence (same model as granted_last_words in death.rs); only the printed passive is gated.
+        t.effect_destroy_immunity
+            || (!t.printed_abilities_removed && rb().cannot_be_destroyed_by_effects(t.definition.card_id))
     }
 
     pub fn attempt_effect_destroy_unit(
@@ -128,7 +130,7 @@ impl Engine {
                 "source_card_id" => source_card_id,
                 "protected_card_id" => t.definition.card_id,
                 "printed_ability" => printed,
-                "granted_ability" => !t.printed_abilities_removed && t.effect_destroy_immunity,
+                "granted_ability" => t.effect_destroy_immunity,
             };
             if let Some(a) = ability {
                 md.set("ability", a);
@@ -251,12 +253,16 @@ impl Engine {
                 }
             }
         }
-        if actual > 0 {
+        // Drain: only combat damage dealt by a follower on its owner's turn (never the
+        // defender's counter-damage); the heal is the damage dealt after prevention, so
+        // overkill counts in full while a consumed barrier heals nothing.
+        let drain_dealt = if barrier_consumed { 0 } else { amount };
+        if dt == DamageType::Combat && drain_dealt > 0 {
             if let Some(a) = attacker {
-                if self.find_unit(a).has_rt(Rt::Drain) {
+                if self.find_unit(a).has_rt(Rt::Drain) && self.entity_owner(a) == self.state.active_player {
                     let owner = self.entity_owner(a);
                     let acard = self.find_unit(a).definition.card_id;
-                    let heal = actual.min(health_before);
+                    let heal = drain_dealt;
                     let p = self.pm(owner);
                     let bh = p.health;
                     p.health = (p.health + heal).min(p.max_health);
@@ -304,6 +310,25 @@ impl Engine {
             barrier_consumed,
             lethal,
         }
+    }
+
+    /// Ambush is lost when the follower attacks (turns.rs) or deals damage with its own
+    /// ability. `source_entity_id` must be the follower whose ability is resolving (callers
+    /// pass None for emblem frames, whose source is the triggering event's source); spells,
+    /// amulets and departed units never match, and taking damage never removes Ambush.
+    pub fn ability_damage_breaks_ambush(&mut self, source_entity_id: Option<i64>, amount: i64) {
+        let sid = match source_entity_id {
+            Some(s) if amount > 0 => s,
+            _ => return,
+        };
+        if !self.try_find_board_entity(sid).and_then(|e| e.as_unit()).map_or(false, |u| u.ambush_active) {
+            return;
+        }
+        let owner = self.entity_owner(sid);
+        self.find_unit_mut(sid).ambush_active = false;
+        let mut ev = GameEvent::new(EventType::AmbushLost, owner);
+        ev.source_id = Some(sid);
+        self.emit(ev);
     }
 
     fn leader_damage_modifier_active(&self, m: &LeaderDamageModifier) -> bool {
@@ -380,14 +405,14 @@ impl Engine {
             "barrier_consumed" => barrier_consumed,
         };
         self.emit(ev);
-        if let Some(s) = source_unit {
+        if let Some(s) = source_unit.filter(|_| dt == DamageType::Combat) {
             let has_drain = self.try_find_board_entity(s).and_then(|e| e.as_unit()).map_or(false, |u| u.has_rt(Rt::Drain));
-            if has_drain {
+            if has_drain && self.entity_owner(s) == self.state.active_player {
                 let owner = self.entity_owner(s);
                 let scard = self.find_unit(s).definition.card_id;
                 let p = self.pm(owner);
                 let bh = p.health;
-                p.health = (p.health + actual).min(p.max_health);
+                p.health = (p.health + modified).min(p.max_health);
                 let ah = p.health - bh;
                 let mut ev = GameEvent::new(EventType::DrainHealed, owner);
                 ev.source_id = Some(s);

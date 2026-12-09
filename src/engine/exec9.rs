@@ -279,7 +279,7 @@ impl Engine {
         for (c, eid) in cards.iter().zip(ids.iter()) {
             let n = self.p(controller).deck.len() as i64;
             let pos = self.rng.randint(0, n) as usize;
-            self.pm(controller).deck.insert(pos, DeckEntry::plain(c.definition));
+            self.pm(controller).deck.insert(pos, DeckEntry::from_hand_card(c));
             let mut ev = GameEvent::new(EventType::CardReturnedToDeck, controller);
             ev.source_id = Some(*eid);
             ev.metadata = dict! {

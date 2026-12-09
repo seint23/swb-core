@@ -118,6 +118,7 @@ impl Engine {
         c.source_snapshot = f.source_snapshot.as_ref();
         c.attack_target_entity_id = f.attack_target_entity_id;
         c.bound_target_snapshots = Some(&f.target_binding_snapshots);
+        c.rally_override = f.rally_override;
         c
     }
 
@@ -660,9 +661,14 @@ impl Engine {
         if ops.iter().any(|op| op.requires_target && !self.has_candidates(op, sid)) {
             return false;
         }
-        let all_req = ops.iter().all(|op| Self::operation_consumes_target(op));
-        if all_req && ops.iter().all(|op| !self.has_candidates(op, sid)) {
-            return false;
+        // Only spells are blocked when every op consumes a target with no legal
+        // candidate; amulets enter the board like followers (verified live on
+        // 10763210 海蚀三叉戟).
+        if def.is_spell {
+            let all_req = ops.iter().all(|op| Self::operation_consumes_target(op));
+            if all_req && ops.iter().all(|op| !self.has_candidates(op, sid)) {
+                return false;
+            }
         }
         true
     }
@@ -1030,7 +1036,7 @@ impl Engine {
             controller: self.entity_owner(tid),
             zone: "board".into(),
             card_id: d.card_id,
-            card_type: d.card_type.clone(),
+            card_type: e.effective_card_type().into(),
             card_name: d.name.clone(),
             cost: d.cost,
             definition: d,

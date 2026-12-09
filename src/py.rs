@@ -120,6 +120,20 @@ impl Game {
         self.env.core.ensure_fixes
     }
 
+    /// Enable or disable structured event recording on this Game (off by default).
+    fn set_record_events(&mut self, enabled: bool) {
+        self.env.core.record_events = enabled;
+        if !enabled {
+            self.env.core.recorded_events.clear();
+        }
+    }
+
+    /// Drain recorded events since the last drain as a JSON array string.
+    fn drain_events(&mut self) -> String {
+        let drained = std::mem::take(&mut self.env.core.recorded_events);
+        serde_json::to_string(&drained).unwrap_or_else(|_| "[]".to_string())
+    }
+
     /// uint8 observation from `perspective` (default: decision player).
     #[pyo3(signature = (perspective=None))]
     fn observation<'py>(&self, py: Python<'py>, perspective: Option<i64>) -> Bound<'py, PyBytes> {

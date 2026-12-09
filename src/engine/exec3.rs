@@ -221,6 +221,7 @@ impl Engine {
         }
         let hid = self.append_hand_card(controller, DeckEntry::plain(def), origin, None);
         let hi = self.find_hand_card(controller, hid).unwrap();
+        self.pm(controller).hand[hi].public_known = true;
         if let Some(tk) = &effect.target_key {
             let snap = Self::bound_hand_snapshot(controller, &self.p(controller).hand[hi]);
             self.bind_targets(fid, tk, &[hid], effect, Some(vec![snap]));

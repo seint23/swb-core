@@ -11,8 +11,11 @@ name = "swb_core"
 crate-type = ["cdylib", "rlib"]
 
 [features]
-default = []
-python = ["dep:pyo3", "dep:numpy", "dep:mimalloc"]
+# `talloc`: install the thread-caching allocator in src/talloc.rs as the global
+# allocator. Turn default features off to use your own `#[global_allocator]`.
+default = ["talloc"]
+talloc = []
+python = ["dep:pyo3", "dep:numpy"]
 
 [dependencies]
 serde = { version = "1", features = ["derive", "rc"] }
@@ -20,7 +23,6 @@ serde_json = "1"
 rayon = "1"
 pyo3 = { version = "0.25", features = ["extension-module", "abi3-py312"], optional = true }
 numpy = { version = "0.25", optional = true }
-mimalloc = { version = "0.1", default-features = false, optional = true }
 
 [profile.release]
 opt-level = 3

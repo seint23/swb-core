@@ -162,12 +162,12 @@ impl Engine {
         }
     }
 
-    fn left_play_md(snap: &Val, def: Card, owner: i64, cause: &'static str) -> crate::val::Dict {
+    fn left_play_md(snap: &Val, def: Card, card_type: &'static str, owner: i64, cause: &'static str) -> crate::val::Dict {
         dict! {
             "source" => snap.clone(),
             "definition" => Val::Card(def),
             "card_id" => def.card_id,
-            "card_type" => Val::Str(def.card_type.clone()),
+            "card_type" => card_type,
             "owner" => owner,
             "cause" => cause,
         }
@@ -186,7 +186,10 @@ impl Engine {
         let snap = Val::Board(ObjRef::of(&entity));
         if self.p(owner).hand.len() < self.cfg.max_hand {
             let fused = entity.fused_material_ids().clone();
-            self.append_hand_card_fused(owner, DeckEntry::plain(def), entity.origin(), entity.source_origin(), &fused);
+            let hid = self.append_hand_card_fused(owner, DeckEntry::plain(def), entity.origin(), entity.source_origin(), &fused);
+            if let Some(hi) = self.find_hand_card(owner, hid) {
+                self.pm(owner).hand[hi].public_known = true;
+            }
             let mut ev = GameEvent::new(EventType::CardReturnedToHand, owner);
             ev.source_id = Some(eid);
             ev.metadata = dict! {"source" => snap.clone()};
@@ -200,7 +203,7 @@ impl Engine {
         }
         let mut ev = GameEvent::new(EventType::EntityLeftPlay, owner);
         ev.source_id = Some(eid);
-        ev.metadata = Self::left_play_md(&snap, def, owner, "return_to_hand");
+        ev.metadata = Self::left_play_md(&snap, def, entity.effective_card_type(), owner, "return_to_hand");
         self.emit(ev);
     }
 
@@ -216,7 +219,7 @@ impl Engine {
             p.hand_entity_ids.remove(idx);
             let n = p.deck.len() as i64;
             let pos = self.rng.randint(0, n) as usize;
-            self.pm(controller).deck.insert(pos, DeckEntry::plain(hc.definition));
+            self.pm(controller).deck.insert(pos, DeckEntry::from_hand_card(&hc));
             let mut ev = GameEvent::new(EventType::CardReturnedToDeck, controller);
             ev.source_id = Some(tid);
             ev.metadata = dict! {"source" => Val::Card(hc.definition)};
@@ -242,7 +245,7 @@ impl Engine {
         self.emit(ev);
         let mut ev = GameEvent::new(EventType::EntityLeftPlay, owner);
         ev.source_id = Some(eid);
-        ev.metadata = Self::left_play_md(&snap, def, owner, "return_to_deck");
+        ev.metadata = Self::left_play_md(&snap, def, entity.effective_card_type(), owner, "return_to_deck");
         self.emit(ev);
     }
 
@@ -252,6 +255,10 @@ impl Engine {
             return;
         }
         let controller = self.fr(fid).controller;
+        let ambush_source = {
+            let f = self.fr(fid);
+            if f.emblem_batch_id.is_none() { f.source_entity_id } else { None }
+        };
         let tp = 1 - controller;
         let followers: Vec<(i64, i64)> =
             self.p(tp).board.iter().filter_map(|e| e.as_unit()).map(|u| (u.entity_id, u.health)).collect();
@@ -267,12 +274,16 @@ impl Engine {
                 remaining -= amount;
             }
         }
+        let mut dealt = 0;
         for (id, amount) in alloc {
             self.apply_damage(None, Some(id), amount, DamageType::Effect, controller, None);
+            dealt += amount;
         }
         if effect.include_leader && remaining > 0 {
             self.apply_damage(None, None, remaining, DamageType::Effect, controller, Some(tp));
+            dealt += remaining;
         }
+        self.ability_damage_breaks_ambush(ambush_source, dealt);
     }
 
     pub fn execute_countdown_change(&mut self, effect: &OpRef, fid: u64, target_id: Option<i64>, sign: i64) {

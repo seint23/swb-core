@@ -165,6 +165,15 @@ impl Env {
             .collect()
     }
 
+    pub fn special_command_at(&mut self, hand_index: usize, slot: usize) -> Option<Command> {
+        let cmds = match &self.mask_cache {
+            Some((_, c)) if !c.is_empty() => c.clone(),
+            _ => self.legal().ok()?,
+        };
+        let sp = self.special_hand_commands(&cmds, hand_index);
+        sp.get(slot).cloned()
+    }
+
     fn unit_index(board: &[BoardCard], id: i64) -> Option<usize> {
         board.iter().position(|e| e.entity_id() == id)
     }

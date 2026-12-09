@@ -281,15 +281,21 @@ fn ops_list(v: &[Ops]) -> Value {
 pub fn deck_entry_fp(e: &DeckEntry) -> Value {
     match &e.mods {
         None => card(e.card),
-        Some(m) => json!({
-            "zone_type": "DeckCard",
-            "definition": card(e.card),
-            "current_cost": e.cost(),
-            "attack": oi(e.attack()),
-            "life": oi(e.life()),
-            "cost_modifiers": Value::Array(m.cost_modifiers.iter().map(cost_mod).collect()),
-            "stat_modifiers": Value::Array(m.stat_modifiers.iter().map(stat_mod).collect()),
-        }),
+        Some(m) => {
+            let mut v = json!({
+                "zone_type": "DeckCard",
+                "definition": card(e.card),
+                "current_cost": e.cost(),
+                "attack": oi(e.attack()),
+                "life": oi(e.life()),
+                "cost_modifiers": Value::Array(m.cost_modifiers.iter().map(cost_mod).collect()),
+                "stat_modifiers": Value::Array(m.stat_modifiers.iter().map(stat_mod).collect()),
+            });
+            if m.spellboost_count != 0 {
+                v.as_object_mut().unwrap().insert("spellboost_count".into(), json!(m.spellboost_count));
+            }
+            v
+        }
     }
 }
 
@@ -497,7 +503,7 @@ pub fn death_record_fp(r: Option<&DeathRecord>) -> Value {
     };
     let mut kws: Vec<&str> = r.effective_keywords.iter().map(|k| &**k).collect();
     kws.sort();
-    json!([
+    let mut value = json!([
         r.owner,
         r.entity_id,
         r.card_id,
@@ -515,7 +521,12 @@ pub fn death_record_fp(r: Option<&DeathRecord>) -> Value {
         r.evolved,
         r.super_evolved,
         Value::Array(r.granted_last_words.iter().flat_map(|g| g.iter().map(|o| op_fp(o))).collect())
-    ])
+    ]);
+    // The extra field distinguishes a granted-only record without changing old fingerprints.
+    if r.allows_last_words != r.allows_printed_last_words {
+        value.as_array_mut().unwrap().push(json!(r.allows_printed_last_words));
+    }
+    value
 }
 
 pub fn death_batch_fp(b: Option<&DeathBatch>) -> Value {
@@ -850,7 +861,11 @@ impl<'a> Fp<'a> {
             "deferred_death_batches": Value::Array(e.deferred_death_batches.iter().map(|(b, rs)| json!([death_batch_fp(Some(b)), Value::Array(rs.iter().map(|r| death_record_fp(Some(r))).collect())])).collect()),
             "suspended_action": match e.suspended_action { None => Value::Null, Some(a) => s(a) },
             "suspended_action_state": match &e.suspended_action_state { None => Value::Null, Some(d) => self.dict(d) },
-            "suspended_event_state": match &e.suspended_event_state { None => Value::Null, Some(d) => self.dict(d) },
+            "suspended_event_state": match e.suspended_event_stack.as_slice() {
+                [] => Value::Null,
+                [d] => self.dict(d),
+                stack => Value::Array(stack.iter().map(|d| self.dict(d)).collect()),
+            },
             "spellboost_pending": oi(e.spellboost_pending),
             "pending_spellboost_player": e.pending_spellboost_player,
             "pending_spellboost_source_card_id": e.pending_spellboost_source_card_id,

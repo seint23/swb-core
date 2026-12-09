@@ -84,13 +84,21 @@ pub struct CardDef {
     /// Dense index in `Bundle::cards`.
     pub index: u32,
     pub has_listeners: bool,
+    listener_event_words: [u64; LISTENER_EVENT_WORDS],
     pub sb_reduction: i64,
     pub cannot_play: bool,
 }
 
+const LISTENER_EVENT_WORDS: usize = EventType::ALL.len().div_ceil(64);
+
 pub type Card = &'static CardDef;
 
 impl CardDef {
+    #[inline]
+    pub(crate) fn listens_to(&self, event: EventType) -> bool {
+        let i = event as usize;
+        (self.listener_event_words[i / 64] >> (i % 64)) & 1 != 0
+    }
     #[inline]
     pub fn has_ability(&self, k: AbilityKeyword) -> bool {
         self.abilities & k.bit() != 0
@@ -176,6 +184,7 @@ pub struct Bundle {
     pub faith_defs: HashMap<i64, &'static FaithDefinition>,
     pub union_burst_defs: HashMap<i64, Vec<UnionBurstDefinition>>,
     pub listener_defs: HashMap<i64, Vec<&'static CardListenerDefinition>>,
+    listener_events: [bool; EventType::ALL.len()],
     pub intrinsic_keyword_defs: HashMap<i64, Vec<Str>>,
     pub vanilla_card_ids: Vec<i64>,
     empty: Ops,
@@ -256,6 +265,7 @@ fn build(raw: RawBundle) -> Result<Bundle, String> {
             orig_rt,
             index: i as u32,
             has_listeners: false,
+            listener_event_words: [0; LISTENER_EVENT_WORDS],
             sb_reduction: 0,
             cannot_play: false,
         });
@@ -293,6 +303,7 @@ fn build(raw: RawBundle) -> Result<Bundle, String> {
             .into_iter()
             .map(|(k, v)| (k, v.into_iter().map(|d| &*Box::leak(Box::new(d))).collect()))
             .collect(),
+        listener_events: [false; EventType::ALL.len()],
         intrinsic_keyword_defs: raw
             .intrinsic_keyword_defs
             .into_iter()
@@ -301,13 +312,21 @@ fn build(raw: RawBundle) -> Result<Bundle, String> {
         vanilla_card_ids: raw.vanilla_card_ids,
         empty: crate::types::empty_ops(),
     };
+    for d in b.listener_defs.values().flatten() {
+        b.listener_events[d.event as usize] = true;
+    }
     for i in 0..b.cards.len() {
         let cid = b.cards[i].card_id;
-        let hl = b.listener_defs.get(&cid).map_or(false, |v| !v.is_empty());
+        let mut listener_event_words = [0; LISTENER_EVENT_WORDS];
+        for d in b.listeners_for(cid) {
+            let event = d.event as usize;
+            listener_event_words[event / 64] |= 1 << (event % 64);
+        }
         let sb = b.spellboost_cost_reduction(cid);
         let cp = b.cannot_be_played(cid);
         let c = &mut b.cards[i];
-        c.has_listeners = hl;
+        c.has_listeners = listener_event_words.iter().any(|&word| word != 0);
+        c.listener_event_words = listener_event_words;
         c.sb_reduction = sb;
         c.cannot_play = cp;
     }
@@ -347,6 +366,9 @@ impl Bundle {
     }
     pub fn union_bursts_for(&self, card_id: i64) -> &[UnionBurstDefinition] {
         self.union_burst_defs.get(&card_id).map_or(&[], |v| v.as_slice())
+    }
+    pub(crate) fn has_listener_event(&self, event: EventType) -> bool {
+        self.listener_events[event as usize]
     }
     pub fn listeners_for(&self, card_id: i64) -> &[&'static CardListenerDefinition] {
         self.listener_defs.get(&card_id).map_or(&[], |v| v.as_slice())

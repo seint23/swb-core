@@ -16,13 +16,12 @@ pub mod env;
 pub mod obs;
 pub mod batch;
 pub mod search;
+pub mod talloc;
+
+#[cfg(feature = "talloc")]
+#[global_allocator]
+static GLOBAL: talloc::ThreadCache = talloc::ThreadCache;
 
 #[cfg(feature = "python")]
 mod py;
 
-// The search clones game states on many threads at once. With the Windows process heap those
-// threads mostly waited on each other in the allocator (independent searches ran 1.5-6x slower
-// side by side), so the Python extension uses mimalloc, which keeps per-thread heaps.
-#[cfg(feature = "python")]
-#[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;

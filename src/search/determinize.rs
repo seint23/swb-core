@@ -7,7 +7,9 @@
 //! * the engine RNG is reseeded.
 //!
 //! Public cards (tokens, returned, reanimated, transformed cards in hand) keep
-//! their identity. `Belief::Cheat` skips all of this and keeps the true state
+//! their identity. A hand card that fused is public (the client names the
+//! fusing card); its sacrificed materials are hidden unless they were public
+//! themselves, so those are redrawn with the hand and deck. `Belief::Cheat` skips all of this and keeps the true state
 //! including the true RNG — the information upper bound.
 
 use std::collections::HashMap;
@@ -111,7 +113,20 @@ pub fn hidden_hand_indices(env: &Env, owner: i64) -> Vec<usize> {
         .hand
         .iter()
         .enumerate()
-        .filter(|(_, c)| c.origin == CardOrigin::Deck && c.source_origin.is_none())
+        .filter(|(_, c)| c.origin == CardOrigin::Deck && c.source_origin.is_none() && c.fused_material_ids.is_empty())
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Fusion materials the opponent never saw: drawn from the deck unrevealed and
+/// sacrificed. Artifact fusion materials are tokens and stay public.
+pub fn hidden_material_indices(env: &Env, owner: i64) -> Vec<usize> {
+    env.core
+        .p(owner)
+        .fusion_materials
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.origin == CardOrigin::Deck && m.source_origin.is_none() && m.inherited_material_ids.is_empty())
         .map(|(i, _)| i)
         .collect()
 }
@@ -124,6 +139,9 @@ fn hidden_multiset(env: &Env, owner: i64) -> HashMap<i64, u32> {
     }
     for i in hidden_hand_indices(env, owner) {
         *m.entry(p.hand[i].definition.card_id).or_default() += 1;
+    }
+    for i in hidden_material_indices(env, owner) {
+        *m.entry(p.fusion_materials[i].definition.card_id).or_default() += 1;
     }
     m
 }
@@ -150,8 +168,10 @@ pub fn determinize(env: &Env, viewer: i64, belief: &Belief, rng: &mut Rng) -> En
     }
     let opp = 1 - viewer;
     let hidden = hidden_hand_indices(&w, opp);
+    let hidden_mats = hidden_material_indices(&w, opp);
     let n_hand = hidden.len();
-    let count = n_hand + w.core.p(opp).deck.len();
+    let n_deck = w.core.p(opp).deck.len();
+    let count = n_hand + n_deck + hidden_mats.len();
     let class_id = w.core.player_classes[opp as usize];
     let pool: Vec<Card> = match belief {
         Belief::Cheat => unreachable!(),
@@ -159,6 +179,7 @@ pub fn determinize(env: &Env, viewer: i64, belief: &Belief, rng: &mut Rng) -> En
             let p = w.core.p(opp);
             let mut v: Vec<Card> = hidden.iter().map(|&i| p.hand[i].definition).collect();
             v.extend(p.deck.iter().map(|d| d.card));
+            v.extend(hidden_mats.iter().map(|&i| p.fusion_materials[i].definition));
             rng.shuffle(&mut v);
             v
         }
@@ -189,6 +210,9 @@ pub fn determinize(env: &Env, viewer: i64, belief: &Belief, rng: &mut Rng) -> En
         }
         for (j, d) in p.deck.iter_mut().enumerate() {
             d.card = pool[n_hand + j];
+        }
+        for (k, &i) in hidden_mats.iter().enumerate() {
+            p.fusion_materials[i].definition = pool[n_hand + n_deck + k];
         }
     }
     rng.shuffle(&mut w.core.pm(viewer).deck);
