@@ -167,11 +167,23 @@ fn consensus_line(results: &[WorldResult], action: u16) -> Vec<u16> {
     prefix
 }
 
+/// The search thread pool for `threads` workers, shared by every teacher asking for the same
+/// count. Building a pool per teacher (one per game in data generation) started and stopped
+/// thousands of threads; with mimalloc each finished thread left its heap behind (~12 MB), so
+/// memory grew by ~0.2 GB per game. Searches are deterministic, so sharing does not change results.
 pub fn make_pool(threads: usize) -> Option<Arc<rayon::ThreadPool>> {
+    use std::sync::{Mutex, OnceLock};
+    static POOLS: OnceLock<Mutex<HashMap<usize, Arc<rayon::ThreadPool>>>> = OnceLock::new();
     if threads <= 1 {
         return None;
     }
-    rayon::ThreadPoolBuilder::new().num_threads(threads).build().ok().map(Arc::new)
+    let mut pools = POOLS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(p) = pools.get(&threads) {
+        return Some(p.clone());
+    }
+    let p = Arc::new(rayon::ThreadPoolBuilder::new().num_threads(threads).build().ok()?);
+    pools.insert(threads, p.clone());
+    Some(p)
 }
 
 fn mulligan_action(env: &mut Env, keep_cost: i64, acts: &[u16]) -> u16 {
