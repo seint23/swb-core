@@ -12,10 +12,12 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 # `talloc`: install the thread-caching allocator in src/talloc.rs as the global
-# allocator. Turn default features off to use your own `#[global_allocator]`.
-default = ["talloc"]
+# allocator. Off by default in this fork: with many searches side by side (Python-driven
+# data generation, 8-16 games at once) it contended like the Windows heap (16 parallel
+# searches 5.3 s vs 1.5 s with mimalloc). The Python extension uses mimalloc instead.
+default = []
 talloc = []
-python = ["dep:pyo3", "dep:numpy"]
+python = ["dep:pyo3", "dep:numpy", "dep:mimalloc"]
 
 [dependencies]
 serde = { version = "1", features = ["derive", "rc"] }
@@ -23,6 +25,7 @@ serde_json = "1"
 rayon = "1"
 pyo3 = { version = "0.25", features = ["extension-module", "abi3-py312"], optional = true }
 numpy = { version = "0.25", optional = true }
+mimalloc = { version = "0.1", default-features = false, optional = true }
 
 [profile.release]
 opt-level = 3

@@ -25,3 +25,9 @@ static GLOBAL: talloc::ThreadCache = talloc::ThreadCache;
 #[cfg(feature = "python")]
 mod py;
 
+// Python extension: mimalloc (per-thread heaps). Search thread pools are shared per thread
+// count (search/teacher.rs make_pool), so threads are not churned and memory stays flat.
+#[cfg(all(feature = "python", not(feature = "talloc")))]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
