@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::bundle::{bundle, Card};
 use crate::engine::Engine;
 use crate::env::{Env, CHOICE_OFFSET};
-use crate::kw::{rt_names_sorted, Rt};
+use crate::kw::{rt_names_sorted, AbilityKeyword, Rt};
 use crate::state::*;
 
 use super::determinize::revealed;
@@ -68,6 +68,12 @@ pub struct LiveAmulet {
     pub countdown: Option<i64>,
     #[serde(default)]
     pub activated: bool,
+    /// Earth Sigils stacked on this amulet (None: 1 if it is an Earth Sigil amulet).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earth_sigils: Option<i64>,
+    /// Clues stacked on this amulet (None: 1 if it is a Clue amulet).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clues: Option<i64>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -291,6 +297,13 @@ fn make_amulet(env: &mut Env, a: &LiveAmulet, turn: i64) -> Result<BoardCard, St
     am.countdown = a.countdown.or_else(|| bundle().countdown_for(c.card_id));
     am.entered_turn = turn - 1;
     am.activated_turn = a.activated.then_some(turn);
+    // One on the board always holds at least one: at zero it is destroyed.
+    if c.has_ability(AbilityKeyword::EarthSigil) {
+        am.earth_sigil_count = a.earth_sigils.unwrap_or(1).max(1);
+    }
+    if c.has_ability(AbilityKeyword::Clue) {
+        am.clue_count = a.clues.unwrap_or(1).max(1);
+    }
     Ok(BoardCard::Amulet(am))
 }
 
@@ -479,6 +492,8 @@ fn view_board(b: &BoardCard, turn: i64) -> LiveBoard {
             card: a.definition.card_id,
             countdown: a.countdown,
             activated: a.activated_turn == Some(turn),
+            earth_sigils: a.definition.has_ability(AbilityKeyword::EarthSigil).then_some(a.earth_sigil_count),
+            clues: a.definition.has_ability(AbilityKeyword::Clue).then_some(a.clue_count),
         }
         .into(),
     }
