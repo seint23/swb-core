@@ -12,9 +12,13 @@
 //! the node budget.
 
 use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 
 use rayon::prelude::*;
 
+use crate::engine::EngineError;
 use crate::kw::Rt;
 use crate::state::BoardCard;
 
@@ -22,6 +26,111 @@ use crate::env::*;
 
 use super::eval::{terminal_value, Evaluator};
 use super::hash::{public_key, state_key};
+
+fn dump_internal_dir() -> Option<&'static PathBuf> {
+    static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+    DIR.get_or_init(|| {
+        std::env::var_os("SWB_DUMP_INTERNAL")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    })
+    .as_ref()
+}
+
+fn dump_internal_error(
+    where_at: &str,
+    root: Option<&Env>,
+    before: &Env,
+    me: i64,
+    seq: &[u16],
+    action: usize,
+    err: &EngineError,
+) {
+    let EngineError::Internal(msg) = err else { return };
+    let Some(dir) = dump_internal_dir() else { return };
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    let idx = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let _ = std::fs::create_dir_all(dir);
+    let mut env_copy = before.clone();
+    let action_desc = super::live::describe(&mut env_copy, action);
+    let pos = super::live::view(before, me, 0);
+    let root_pos = root.map(|r| super::live::view(r, me, 0));
+    let c = &before.core;
+    let board_info = |pi: i64| -> Vec<serde_json::Value> {
+        c.p(pi).board.iter().map(|b| serde_json::json!({
+            "oid": b.oid(), "eid": b.entity_id(), "card_id": b.definition().card_id,
+        })).collect()
+    };
+    let departed_info: Vec<serde_json::Value> = c.departed.iter().map(|b| serde_json::json!({
+        "oid": b.oid(), "eid": b.entity_id(), "card_id": b.definition().card_id,
+    })).collect();
+    let payload = serde_json::json!({
+        "where": where_at,
+        "error": msg,
+        "me": me,
+        "decision_player": before.decision_player(),
+        "action": action,
+        "action_desc": action_desc,
+        "seq": seq,
+        "position": pos,
+        "root_position": root_pos,
+        "debug": {
+            "turn": c.state.turn,
+            "active_player": c.state.active_player,
+            "pending_choice": c.state.pending_choice.as_ref().map(|r| serde_json::json!({
+                "player": r.player_index,
+                "kind": format!("{:?}", r.choice_kind),
+                "cont": r.continuation_id.as_ref(),
+                "n_opts": r.options.len(),
+            })),
+            "suspended_action": c.suspended_action,
+            "has_suspended_batch": c.suspended_batch.is_some(),
+            "has_suspended_record": c.suspended_record.is_some(),
+            "suspended_lw_records": c.suspended_lw_records.len(),
+            "deferred_death_batches": c.deferred_death_batches.iter().map(|(b, rs)| serde_json::json!({
+                "batch_id": b.batch_id,
+                "records": b.records.iter().map(|r| serde_json::json!({"owner": r.owner, "eid": r.entity_id, "card_id": r.card_id, "cause": r.cause.as_str(), "source_player": r.source_player, "source_eid": r.source_entity_id})).collect::<Vec<_>>(),
+                "lw": rs.len(),
+            })).collect::<Vec<_>>(),
+            "effect_stack": c.state.effect_stack.iter().map(|f| serde_json::json!({
+                "source_card_id": f.source_card_id,
+                "source_eid": f.source_entity_id,
+                "label": f.label.as_ref(),
+                "next_index": f.next_index,
+                "deferred_events": f.deferred_events.iter().map(|ev| serde_json::json!({
+                    "etype": format!("{:?}", ev.etype),
+                    "source_id": ev.source_id,
+                    "source_meta": format!("{:?}", ev.metadata.get("source")),
+                })).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
+            "root_hand_mods": root.map(|r| (0..2).map(|pi| r.core.p(pi).hand.iter().map(|h| serde_json::json!({
+                "card_id": h.definition.card_id,
+                "atk": h.attack(),
+                "life": h.life(),
+                "n_stat_mods": h.stat_modifiers.len(),
+            })).collect::<Vec<_>>()).collect::<Vec<_>>()),
+            "root_emblems": root.map(|r| (0..2).map(|pi| r.core.p(pi).emblems.iter().map(|e| e.emblem_id.as_ref()).collect::<Vec<_>>()).collect::<Vec<_>>()),
+            "event_queue_len": c.state.event_queue.len(),
+            "effect_stack_len": c.state.effect_stack.len(),
+            "listener_batches": c.listener_batches.len(),
+            "emblem_batches": c.emblem_batches.len(),
+            "boards": [board_info(0), board_info(1)],
+            "departed": departed_info,
+            "hands": [
+                c.p(0).hand.iter().map(|h| h.definition.card_id).collect::<Vec<_>>(),
+                c.p(1).hand.iter().map(|h| h.definition.card_id).collect::<Vec<_>>(),
+            ],
+            "decks": [
+                c.p(0).deck.iter().map(|d| d.card.card_id).collect::<Vec<_>>(),
+                c.p(1).deck.iter().map(|d| d.card.card_id).collect::<Vec<_>>(),
+            ],
+        },
+    });
+    let path = dir.join(format!("internal_{}_{:04}.json", std::process::id(), idx));
+    if let Ok(s) = serde_json::to_string_pretty(&payload) {
+        let _ = std::fs::write(path, s);
+    }
+}
 
 pub const NO_ACTION: u16 = u16::MAX;
 
@@ -116,7 +225,7 @@ struct Search {
     open: bool,
 }
 
-fn expand(s: &mut Search, cap: usize, forbidden: &HashSet<u64>, root_only: Option<&HashSet<u16>>,
+fn expand(s: &mut Search, root: &Env, cap: usize, forbidden: &HashSet<u64>, root_only: Option<&HashSet<u16>>,
           step_prior_k: usize, node_logits: Option<&[Option<Vec<f32>>]>) -> Vec<Node> {
     let mut children = vec![];
     for (ni, mut node) in std::mem::take(&mut s.frontier).into_iter().enumerate() {
@@ -147,7 +256,8 @@ fn expand(s: &mut Search, cap: usize, forbidden: &HashSet<u64>, root_only: Optio
             }
             let mut child = node.env.clone();
             s.expanded += 1;
-            if child.step(a as usize).is_err() {
+            if let Err(e) = child.step(a as usize) {
+                dump_internal_error("expand", Some(root), &node.env, s.me, &node.seq, a as usize, &e);
                 s.errors += 1;
                 continue;
             }
@@ -175,17 +285,22 @@ fn expand(s: &mut Search, cap: usize, forbidden: &HashSet<u64>, root_only: Optio
     children
 }
 
-fn close(s: &mut Search) {
+fn close(s: &mut Search, root: &Env) {
     for mut node in std::mem::take(&mut s.frontier) {
         let acts = legal(&mut node.env);
         if acts.contains(&(END_TURN as u16)) {
             let mut child = node.env.clone();
-            if child.step(END_TURN).is_ok() {
-                let first = if node.first == NO_ACTION { END_TURN as u16 } else { node.first };
-                let mut seq = node.seq.clone();
-                seq.push(END_TURN as u16);
-                s.leaves.push(Node { env: child, first, seq });
-                continue;
+            match child.step(END_TURN) {
+                Ok(_) => {
+                    let first = if node.first == NO_ACTION { END_TURN as u16 } else { node.first };
+                    let mut seq = node.seq.clone();
+                    seq.push(END_TURN as u16);
+                    s.leaves.push(Node { env: child, first, seq });
+                    continue;
+                }
+                Err(e) => {
+                    dump_internal_error("close", Some(root), &node.env, s.me, &node.seq, END_TURN, &e);
+                }
             }
         }
         if node.first != NO_ACTION {
@@ -250,12 +365,12 @@ pub fn plan_many(roots: &[(&Env, i64)], ev: &dyn Evaluator, cfg: &PlanCfg, pool:
                     .par_iter_mut()
                     .enumerate()
                     .filter(|(i, _)| active.binary_search(i).is_ok())
-                    .map(|(i, s)| (i, expand(s, cap, forbidden, root_only, step_k, Some(&per_search_logits[i]))))
+                    .map(|(i, s)| (i, expand(s, roots[i].0, cap, forbidden, root_only, step_k, Some(&per_search_logits[i]))))
                     .collect()
             }),
             _ => active
                 .iter()
-                .map(|&i| (i, expand(&mut searches[i], cap, forbidden, root_only, step_k, Some(&per_search_logits[i]))))
+                .map(|&i| (i, expand(&mut searches[i], roots[i].0, cap, forbidden, root_only, step_k, Some(&per_search_logits[i]))))
                 .collect(),
         };
         children.sort_by_key(|(i, _)| *i);
@@ -273,7 +388,7 @@ pub fn plan_many(roots: &[(&Env, i64)], ev: &dyn Evaluator, cfg: &PlanCfg, pool:
     let mut out = vec![];
     let mut all_leaves: Vec<(usize, Node)> = vec![];
     for (i, s) in searches.iter_mut().enumerate() {
-        close(s);
+        close(s, roots[i].0);
         stats.expanded += s.expanded as u64;
         stats.errors += s.errors;
         stats.leaves += s.leaves.len() as u64;
@@ -472,12 +587,12 @@ pub fn find_lethal(root: &Env, me: i64, budget: usize, burst: Option<&HashSet<i6
     let mut left = budget;
     let mut path = vec![];
     let mut env = root.clone();
-    let found = dfs(&mut env, me, &mut seen, &mut left, &mut path);
+    let found = dfs(root, &mut env, me, &mut seen, &mut left, &mut path);
     stats.lethal_nodes += (budget - left) as u64;
     found.then_some(path)
 }
 
-fn dfs(env: &mut Env, me: i64, seen: &mut HashSet<u64>, left: &mut usize, path: &mut Vec<u16>) -> bool {
+fn dfs(root: &Env, env: &mut Env, me: i64, seen: &mut HashSet<u64>, left: &mut usize, path: &mut Vec<u16>) -> bool {
     let mut acts = legal(env);
     acts.retain(|&a| a as usize != END_TURN);
     acts.sort_by_key(|&a| lethal_priority(a));
@@ -487,7 +602,8 @@ fn dfs(env: &mut Env, me: i64, seen: &mut HashSet<u64>, left: &mut usize, path: 
         }
         *left -= 1;
         let mut child = env.clone();
-        if child.step(a as usize).is_err() {
+        if let Err(e) = child.step(a as usize) {
+            dump_internal_error("dfs", Some(root), env, me, path, a as usize, &e);
             continue;
         }
         if child.core.terminated() {
@@ -501,7 +617,7 @@ fn dfs(env: &mut Env, me: i64, seen: &mut HashSet<u64>, left: &mut usize, path: 
             continue;
         }
         path.push(a);
-        if dfs(&mut child, me, seen, left, path) {
+        if dfs(root, &mut child, me, seen, left, path) {
             return true;
         }
         path.pop();

@@ -141,6 +141,15 @@ impl Engine {
             return;
         }
         let mut live: Vec<u64> = vec![];
+        fn walk_frame(f: &EffectFrame, out: &mut Vec<u64>) {
+            f.decision_meta.0.iter().for_each(|(_, v)| walk(v, out));
+            if let Some(o) = &f.event_source_object {
+                out.push(o.oid);
+            }
+            for e in &f.deferred_events {
+                e.metadata.0.iter().for_each(|(_, v)| walk(v, out));
+            }
+        }
         fn walk(v: &Val, out: &mut Vec<u64>) {
             match v {
                 Val::Board(b) => out.push(b.oid),
@@ -148,18 +157,15 @@ impl Engine {
                 Val::Dict(d) => d.0.iter().for_each(|(_, i)| walk(i, out)),
                 Val::IntDict(d) => d.iter().for_each(|(_, i)| walk(i, out)),
                 Val::Event(e) => e.metadata.0.iter().for_each(|(_, i)| walk(i, out)),
-                Val::Frame(f) => f.decision_meta.0.iter().for_each(|(_, i)| walk(i, out)),
+                Val::Frame(f) => walk_frame(f, out),
                 _ => {}
             }
         }
         for e in &self.state.event_queue {
             e.metadata.0.iter().for_each(|(_, v)| walk(v, &mut live));
         }
-        for f in &self.state.effect_stack {
-            f.decision_meta.0.iter().for_each(|(_, v)| walk(v, &mut live));
-            if let Some(o) = &f.event_source_object {
-                live.push(o.oid);
-            }
+        for f in self.state.effect_stack.iter().chain(&self.detached) {
+            walk_frame(f, &mut live);
         }
         for d in self.suspended_action_state.iter().chain(&self.suspended_event_stack) {
             d.0.iter().for_each(|(_, v)| walk(v, &mut live));
