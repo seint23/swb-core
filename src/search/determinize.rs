@@ -206,10 +206,19 @@ pub fn determinize(env: &Env, viewer: i64, belief: &Belief, rng: &mut Rng) -> En
     {
         let p = w.core.pm(opp);
         for (k, &i) in hidden.iter().enumerate() {
-            p.hand[i].definition = pool[k];
+            let old = &p.hand[i];
+            let mut fresh = crate::engine::Engine::make_hand_card(
+                pool[k],
+                old.entity_id,
+                old.origin,
+                old.source_origin,
+                &[],
+            );
+            fresh.public_known = old.public_known;
+            p.hand[i] = fresh;
         }
         for (j, d) in p.deck.iter_mut().enumerate() {
-            d.card = pool[n_hand + j];
+            *d = DeckEntry::plain(pool[n_hand + j]);
         }
         for (k, &i) in hidden_mats.iter().enumerate() {
             p.fusion_materials[i].definition = pool[n_hand + n_deck + k];
