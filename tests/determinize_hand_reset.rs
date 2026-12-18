@@ -109,8 +109,9 @@ fn determinize_resets_hidden_hand_and_deck_modifiers_but_keeps_public_hand() {
         assert_eq!(hc.origin, CardOrigin::Deck);
         assert!(hc.stat_modifiers.is_empty());
         assert!(hc.cost_modifiers.is_empty());
-        assert_eq!(hc.spellboost_count, 0);
-        assert_eq!(hc.evolutions_while_in_hand, 0);
+        // 手札の枠がいつからあるかで決まる値（spellboost_count / evolutions_while_in_hand）は引き継ぐ
+        assert_eq!(hc.spellboost_count, 3);
+        assert_eq!(hc.evolutions_while_in_hand, 2);
         assert_eq!(hc.union_burst_gauge_bonus, 0);
         assert_eq!(hc.permanent_keywords, 0);
         assert!(hc.temporary_keywords.is_empty());

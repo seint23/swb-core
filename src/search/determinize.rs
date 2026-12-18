@@ -214,6 +214,8 @@ pub fn determinize(env: &Env, viewer: i64, belief: &Belief, rng: &mut Rng) -> En
                 old.source_origin,
                 &[],
             );
+            fresh.spellboost_count = old.spellboost_count;
+            fresh.evolutions_while_in_hand = old.evolutions_while_in_hand;
             fresh.public_known = old.public_known;
             p.hand[i] = fresh;
         }
