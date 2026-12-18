@@ -49,6 +49,10 @@ pub struct TeacherCfg {
     /// Root policy prior: expand only the `prior_k` most likely first actions
     /// under `Evaluator::policy` (plus END_TURN); 0 expands everything.
     pub prior_k: usize,
+    /// Weight of the root policy log-probability bonus added to mean `q`
+    /// when selecting the final first action (`0.0` disables the bonus and
+    /// skips calling `Evaluator::policy`).
+    pub policy_weight: f32,
     /// Weight of the opponent-reply value against the own-turn leaf value
     /// (1.0 = trust the opponent's best reply fully, the original).
     pub reply_weight: f32,
@@ -71,6 +75,7 @@ impl Default for TeacherCfg {
             pool: None,
             reuse_lines: true,
             prior_k: 0,
+            policy_weight: 0.0,
             reply_weight: 1.0,
         }
     }
@@ -92,6 +97,9 @@ pub struct Analysis {
     pub line: Vec<u16>,
     /// Every world has a proven lethal for the chosen line.
     pub all_lethal: bool,
+    /// True when `policy_weight > 0` changed the chosen action away from the
+    /// plain `q`-maximizing action.
+    pub policy_changed: bool,
 }
 
 /// Replays the tail of the last chosen line while the game stays
@@ -361,6 +369,36 @@ fn prior_keep(env: &Env, k: usize, ev: &dyn Evaluator, acts: &[u16]) -> Option<H
     Some(keep)
 }
 
+/// 合法手集合 `acts` 上で数値安定な log_softmax を計算し、行動ごとの対数確率を返す。
+fn log_softmax_legal(logits: &[f32], acts: &[u16]) -> Option<HashMap<u16, f32>> {
+    let mut max_lg = f32::NEG_INFINITY;
+    for &a in acts {
+        let v = *logits.get(a as usize)?;
+        if !v.is_finite() {
+            return None;
+        }
+        if v > max_lg {
+            max_lg = v;
+        }
+    }
+    if !max_lg.is_finite() {
+        return None;
+    }
+    let mut sum_exp = 0.0f64;
+    for &a in acts {
+        sum_exp += ((logits[a as usize] - max_lg) as f64).exp();
+    }
+    if !(sum_exp > 0.0 && sum_exp.is_finite()) {
+        return None;
+    }
+    let lse = max_lg as f64 + sum_exp.ln();
+    let mut out = HashMap::with_capacity(acts.len());
+    for &a in acts {
+        out.insert(a, (logits[a as usize] as f64 - lse) as f32);
+    }
+    Some(out)
+}
+
 pub fn analyze_with(env: &mut Env, cfg: &TeacherCfg, belief: &Belief, ev: &dyn Evaluator, seed: u64, visited: &HashSet<u64>) -> Analysis {
     let started = Instant::now();
     let acts = legal(env);
@@ -426,7 +464,29 @@ pub fn analyze_with(env: &mut Env, cfg: &TeacherCfg, belief: &Belief, ev: &dyn E
         Some(b) if b.1 >= x.1 => Some(b),
         _ => Some(x),
     });
-    out.action = best.map_or(acts[0], |b| b.0);
+    let q_action = best.map_or(acts[0], |b| b.0);
+    let mut chosen = q_action;
+    if cfg.policy_weight > 0.0 && cfg.policy_weight.is_finite() && out.lethal_worlds == 0 && q.len() > 1 {
+        if let Some(lg) = ev.policy(&env.core, me) {
+            if let Some(logp) = log_softmax_legal(&lg, &acts) {
+                let best_pol = q.iter().cloned().fold(None, |m: Option<(u16, f32)>, (a, qv)| {
+                    let score = match logp.get(&a) {
+                        Some(&lp) => qv + cfg.policy_weight * lp,
+                        None => f32::NEG_INFINITY,
+                    };
+                    match m {
+                        Some(b) if b.1 >= score => Some(b),
+                        _ => Some((a, score)),
+                    }
+                });
+                if let Some((a, _)) = best_pol {
+                    chosen = a;
+                }
+            }
+        }
+    }
+    out.action = chosen;
+    out.policy_changed = chosen != q_action;
     out.q = q;
     out.worlds = worlds;
     out.line = consensus_line(&results, out.action);

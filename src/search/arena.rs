@@ -35,6 +35,8 @@ pub struct GameResult {
     pub think_us: [u64; 2],
     pub lethal_worlds: [u64; 2],
     pub reused: [u64; 2],
+    pub policy_changed: [u64; 2],
+    pub policy_decisions: [u64; 2],
     pub error: Option<String>,
 }
 
@@ -96,6 +98,12 @@ pub fn play(spec: &GameSpec, sides: [&Side; 2]) -> GameResult {
             None => {
                 let an = analyze_with(&mut env, &side.cfg, &side.belief, side.ev.as_ref(), k ^ seat as u64, &visited);
                 r.lethal_worlds[seat] += an.lethal_worlds as u64;
+                if !an.trivial {
+                    r.policy_decisions[seat] += 1;
+                    if an.policy_changed {
+                        r.policy_changed[seat] += 1;
+                    }
+                }
                 if an.all_lethal {
                     lines[seat].store(&env, &an.line, an.action);
                 } else {

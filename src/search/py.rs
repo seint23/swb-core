@@ -122,6 +122,8 @@ pub struct Teacher {
     server: Option<Arc<Server>>,
     /// Heuristic weights (beam ranking, and the heuristic half of a blend).
     w: Weights,
+    policy_changed: u64,
+    policy_decisions: u64,
 }
 
 /// Shared GPU batching server (see `search::serve`).
@@ -183,6 +185,7 @@ fn analysis_dict<'py>(py: Python<'py>, a: &Analysis) -> PyResult<Bound<'py, PyDi
     d.set_item("trivial", a.trivial)?;
     d.set_item("line", a.line.clone())?;
     d.set_item("all_lethal", a.all_lethal)?;
+    d.set_item("policy_changed", a.policy_changed)?;
     let s = PyDict::new(py);
     s.set_item("expanded", a.stats.expanded)?;
     s.set_item("evaluated", a.stats.evaluated)?;
@@ -223,9 +226,10 @@ impl Teacher {
             pool: make_pool(threads),
             reuse_lines: true,
             prior_k: 0,
+            policy_weight: 0.0,
             reply_weight: 1.0,
         };
-        Ok(Teacher { cfg, belief: Arc::new(Belief::Oracle), ev: Arc::new(Heuristic { w: Weights::default() }), seed, calls: 0, memory: TurnMemory::default(), lines: LineCache::default(), reuse: true, server: None, w: Weights::default() })
+        Ok(Teacher { cfg, belief: Arc::new(Belief::Oracle), ev: Arc::new(Heuristic { w: Weights::default() }), seed, calls: 0, memory: TurnMemory::default(), lines: LineCache::default(), reuse: true, server: None, w: Weights::default(), policy_changed: 0, policy_decisions: 0 })
     }
 
     /// kind: "cheat" | "oracle" | "pool" | "arch" (see module docs for data).
@@ -304,17 +308,36 @@ impl Teacher {
     /// `leaf_top` / `reply_leaf_top`: only the heuristic-best leaves per
     /// (world, first action) / per opponent-reply search go to the network
     /// (0 = all leaves).
-    #[pyo3(signature = (server, alpha=1.0, prior_k=0, leaf_top=0, reply_leaf_top=0, win_value=1.0, step_prior_k=0, reply_prior_k=0, neural_beam=false))]
+    #[pyo3(signature = (server, alpha=1.0, prior_k=0, leaf_top=0, reply_leaf_top=0, win_value=1.0, step_prior_k=0, reply_prior_k=0, neural_beam=false, policy_weight=0.0))]
     #[allow(clippy::too_many_arguments)]
     fn set_net(&mut self, server: &NetServer, alpha: f32, prior_k: usize, leaf_top: usize, reply_leaf_top: usize,
-               win_value: f32, step_prior_k: usize, reply_prior_k: usize, neural_beam: bool) {
+               win_value: f32, step_prior_k: usize, reply_prior_k: usize, neural_beam: bool, policy_weight: f32) -> PyResult<()> {
+        if !policy_weight.is_finite() || policy_weight < 0.0 {
+            return Err(PyValueError::new_err(format!("policy_weight must be finite and >= 0: {policy_weight}")));
+        }
         self.server = Some(server.inner.clone());
         self.ev = Arc::new(NetEval::new(server.inner.clone(), alpha, win_value, self.w.clone()).with_neural_beam(neural_beam));
         self.cfg.prior_k = prior_k;
+        self.cfg.policy_weight = policy_weight;
         self.cfg.plan.leaf_top = leaf_top;
         self.cfg.reply_plan.leaf_top = reply_leaf_top;
         self.cfg.plan.step_prior_k = step_prior_k;
         self.cfg.reply_plan.step_prior_k = reply_prior_k;
+        Ok(())
+    }
+
+    /// Weight of the root policy log-probability bonus added to mean `q` (0.0 = off).
+    #[getter]
+    fn policy_weight(&self) -> f32 {
+        self.cfg.policy_weight
+    }
+    #[setter]
+    fn set_policy_weight(&mut self, w: f32) -> PyResult<()> {
+        if !w.is_finite() || w < 0.0 {
+            return Err(PyValueError::new_err(format!("policy_weight must be finite and >= 0: {w}")));
+        }
+        self.cfg.policy_weight = w;
+        Ok(())
     }
 
     /// Weight of the opponent-reply value vs the own-turn leaf value (1.0 = original).
@@ -339,6 +362,7 @@ impl Teacher {
     fn use_heuristic(&mut self) {
         self.server = None;
         self.cfg.prior_k = 0;
+        self.cfg.policy_weight = 0.0;
         self.cfg.plan.leaf_top = 0;
         self.cfg.reply_plan.leaf_top = 0;
         self.ev = Arc::new(Heuristic { w: self.w.clone() });
@@ -382,6 +406,12 @@ impl Teacher {
             }
         }
         let a = self.run(game, py);
+        if !a.trivial {
+            self.policy_decisions += 1;
+            if a.policy_changed {
+                self.policy_changed += 1;
+            }
+        }
         if self.reuse {
             // Only a line proven lethal in every world is replayed.
             let line: &[u16] = if a.all_lethal { &a.line } else { &[] };
@@ -419,6 +449,14 @@ impl Teacher {
     #[getter]
     fn reused(&self) -> u64 {
         self.lines.reused
+    }
+    #[getter]
+    fn policy_changed(&self) -> u64 {
+        self.policy_changed
+    }
+    #[getter]
+    fn policy_decisions(&self) -> u64 {
+        self.policy_decisions
     }
 }
 
@@ -512,6 +550,8 @@ fn play_match<'py>(py: Python<'py>, specs: Vec<(Vec<i64>, i64, Vec<i64>, i64, u6
             d.set_item("think_us", r.think_us.to_vec())?;
             d.set_item("lethal_worlds", r.lethal_worlds.to_vec())?;
             d.set_item("reused", r.reused.to_vec())?;
+            d.set_item("policy_changed", r.policy_changed.to_vec())?;
+            d.set_item("policy_decisions", r.policy_decisions.to_vec())?;
             d.set_item("error", r.error.clone())?;
             Ok(d)
         })
